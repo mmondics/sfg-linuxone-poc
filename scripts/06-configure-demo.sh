@@ -34,33 +34,7 @@ TEMPLATE="${DEMO_TEMPLATE:-ach_bank_to_clearing}" # letters, digits, spaces, und
 FILE_PATTERN="${DEMO_FILE_PATTERN:-.+\\.txt}"     # Java regex over the whole file name
 [[ ${#DEMO_PARTNER_PASSWORD} -ge 6 ]] || { echo "ERROR: DEMO_PARTNER_PASSWORD needs 6+ characters" >&2; exit 1; }
 
-HOST=$(oc get route "${RELEASE}-sfg-api-internal-route" -n "$SFG_NS" -o jsonpath='{.spec.host}')
-B2B="https://${HOST}/B2BAPIs/svc"
-SFGAPI="https://${HOST}/sfgapis"
-
-# api METHOD URL [JSON]: sets HTTP_CODE and BODY. The password goes to curl on a file
-# descriptor, not the command line. -k: the route uses the cluster's ingress certificate.
-api() {
-  local out data=()
-  [[ -n "${3:-}" ]] && data=(-H 'Content-Type: application/json' --data-binary "$3")
-  out=$(curl -sk -X "$1" -K <(printf 'user = "%s:%s"\n' "$SFG_API_USER" "$SFG_API_PASSWORD") \
-    -H 'Accept: application/json' ${data[@]+"${data[@]}"} -w '\n%{http_code}' "$2")
-  HTTP_CODE=${out##*$'\n'}
-  BODY=${out%$'\n'*}
-}
-fail() { echo "ERROR: $1 (HTTP $HTTP_CODE): $BODY" >&2; exit 1; }
-urlenc() { jq -rn --arg v "$1" '$v|@uri'; }
-
-log "Checking API access as $SFG_API_USER at $HOST"
-api GET "$B2B/communities/"
-case "$HTTP_CODE" in
-  200|404) ;;
-  401) echo "ERROR: the B2B API refused $SFG_API_USER. Check the password (the dashboard forces a change at" >&2
-       echo "first login). A superuser such as admin works only with user.allowSuperUserAccess=true (set in" >&2
-       echo "sfg/override.yaml); otherwise use a non-superuser with the APIUser permission. See README step 06." >&2; exit 1 ;;
-  *) fail "B2B API not available (is the API server pod ready?)" ;;
-esac
-
+api_init
 
 # check FILE: report the arrived-file state, then the route to the consumer.
 check() {

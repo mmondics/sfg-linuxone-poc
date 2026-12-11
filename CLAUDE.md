@@ -12,7 +12,7 @@ The target platform is LinuxONE running Linux (RHEL / OpenShift on s390x), not z
 
 - `sfg/override.yaml`: Helm values layered on the chart's `values.yaml`. `CLUSTER_DOMAIN` is a placeholder that the scripts replace into `build/override.yaml`.
 - `sfg/rbac.yaml`, `db2/db2.yaml`, `db2/create-sfgdb.sql`: manifests and SQL.
-- `scripts/NN-*.sh`: ordered steps; `common.sh` loads `.env` and defines `require`, `need_cmd`, `log`.
+- `scripts/NN-*.sh`: ordered steps; `common.sh` loads `.env` and defines `require`, `need_cmd`, `log`, and the REST helpers `api_init`, `api`, `fail`, `urlenc` used by 06 and 07.
 - `ibm-sfg-prod/` (chart) and `build/` are git-ignored and regenerated.
 
 ## Rules
@@ -40,6 +40,7 @@ The target platform is LinuxONE running Linux (RHEL / OpenShift on s390x), not z
 - `api.env.extraEnvs` sets `user.allowSuperUserAccess=true` so `06-configure-demo.sh` can run as `admin`. POC only: remove it first when hardening or adapting for a real environment (README step 06).
 - File Gateway takes the producer from the user who adds a file, not from the mailbox. Files added through the mailbox API by an admin or API user fail with `"producer" is null`, so the demo upload stays manual.
 - The B2B REST API (`/B2BAPIs/svc`) has no routing channel template resource; templates go through the SFG REST API (`/sfgapis/routingchanneltemplates/`). See README step 06 for its field values.
+- The B2B REST API has no SSH host identity key resource; a key uploaded with `sshuseridentitykeys` works as the SFTP adapter's host key (same `SSH_KEY_PAIR` table). The `serviceinstances` API has quirks (type name in `definitionName`, no spaces in `description`, full body on update, delete by numeric id); see README step 07.
 
 ## Useful commands
 
