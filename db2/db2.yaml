@@ -39,7 +39,7 @@ spec:
         kubernetes.io/arch: s390x
       containers:
       - name: db2
-        # Confirm this tag has an s390x manifest before applying (see runbook step 2).
+        # scripts/01-check-images.sh confirms this tag has an s390x manifest.
         image: icr.io/db2_community/db2:11.5.9.0
         imagePullPolicy: IfNotPresent
         securityContext:
@@ -56,7 +56,7 @@ spec:
             memory: 8Gi
           limits:
             cpu: "4"        # Community Edition is capped at 4 cores / 16 GB
-            memory: 12Gi
+            memory: 16Gi
         volumeMounts:
         - name: db2vol
           mountPath: /database
@@ -65,7 +65,7 @@ spec:
       name: db2vol
     spec:
       accessModes: ["ReadWriteOnce"]
-      storageClassName: STORAGE_CLASS   # any RWO block class works
+      storageClassName: STORAGE_CLASS   # DB2_STORAGE_CLASS; any RWO class (NFS only with no_root_squash)
       resources:
         requests:
           storage: 50Gi

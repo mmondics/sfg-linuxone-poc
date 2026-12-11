@@ -1,0 +1,60 @@
+{
+  "templateName": "TEMPLATE_NAME",
+  "consumerIdentificationType": "STATIC",
+  "partnerVisibleMailboxPattern": "/${ProducerName}",
+  "fgRoutingChannelTemplateGroupPermissionList": {
+    "fgRoutingChannelTemplateGroupPermission": [
+      { "partnerGroupKey": "All Partners", "partnerGroupName": "All Partners", "routingChannelRole": "P" },
+      { "partnerGroupKey": "All Partners", "partnerGroupName": "All Partners", "routingChannelRole": "C" }
+    ]
+  },
+  "fgProducerFileStructureList": {
+    "fgProducerFileStructure": [
+      {
+        "fgProducerFileLayerList": {
+          "fgProducerFileLayer": [
+            {
+              "producerFileLayerTypeKey": "FGSYS_PFLT_TEXT",
+              "ordinal": 0,
+              "fgProducerFileLayerParameterList": {
+                "fgProducerFileLayerParameter": [
+                  { "producerFileLayerParameterTypeKey": "FGSYS_PFLPT_TEXT_FP", "value": "FILE_PATTERN" },
+                  { "producerFileLayerParameterTypeKey": "FGSYS_PFLPT_TEXT_FPF", "value": "" }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  },
+  "fgDeliveryChannelTemplateList": {
+    "fgDeliveryChannelTemplate": [
+      {
+        "templateName": "TEMPLATE_NAME",
+        "partnerVisibleMailboxPattern": "/${ConsumerName}/Inbox",
+        "lateCreateMailbox": "N",
+        "protocol": 1,
+        "fgConsumerFileStructureList": {
+          "fgConsumerFileStructure": [
+            {
+              "fgConsumerFileLayerList": {
+                "fgConsumerFileLayer": [
+                  {
+                    "consumerFileLayerTypeKey": "FGSYS_CFLT_TEXT",
+                    "ordinal": 0,
+                    "fgConsumerFileLayerParameterList": {
+                      "fgConsumerFileLayerParameter": [
+                        { "consumerFileLayerParameterTypeKey": "FGSYS_CFLPT_TEXT_FF", "value": "${ProducerFilename}" }
+                      ]
+                    }
+                  }
+                ]
+              }
+            }
+          ]
+        }
+      }
+    ]
+  }
+}

@@ -4,6 +4,8 @@ Deploys IBM Sterling File Gateway 6.2.2.2_1 certified containers (Helm chart `ib
 
 This is a proof-of-concept setup: Db2 Community Edition is non-production, there is one replica of each SFG component, and the built-in self-signed certificates are used.
 
+> This is a community proof of concept, not an IBM product or IBM-supported deployment. IBM, Sterling, LinuxONE and Db2 are trademarks of IBM. The IBM chart and images are not included: the scripts download the chart and pull the images with your own entitlement key, under IBM's license terms.
+
 ```mermaid
 flowchart LR
   browser[Browser] --> router[OpenShift Router<br/>Routes over HTTPS]
@@ -35,9 +37,29 @@ scripts/02-deploy-db2.sh          # Db2 CE + SFGDB (about 10 minutes)
 scripts/03-sfg-prereqs.sh         # sfg namespace, pull secret, secrets, RBAC
 scripts/04-install-sfg.sh         # helm install; blocks 20-30 min on the DB setup job
 scripts/status.sh                 # pods, jobs, routes, NodePorts
+
+# Demo: set SFG_API_USER (admin), SFG_API_PASSWORD (admin's current password) and
+# DEMO_PARTNER_PASSWORD in .env; see step 06
+scripts/06-configure-demo.sh      # community, partners, routing; sample ACH file in build/
+scripts/06-configure-demo.sh --check ACH_LAKESHORE_<date>_001.txt   # after the upload: delivered?
 ```
 
 Later configuration changes: edit `sfg/override.yaml`, then `scripts/05-upgrade-sfg.sh` (runs `helm upgrade` with `dataSetup.enabled=false`).
+
+## Adapting to your cluster
+
+Nothing in the repo names a particular cluster: the scripts read the apps domain, the API server endpoints and the route hosts at run time. What you may need to change:
+
+| What | Where | Default |
+| --- | --- | --- |
+| Credentials | `.env` (copy of `.env.example`) | none; required |
+| Db2 storage class | `DB2_STORAGE_CLASS` in `.env` | `ocs-storagecluster-ceph-rbd` |
+| Release name | `RELEASE` in `.env` | `sfg` |
+| Adapter NodePorts (must be free on the cluster) | `asi`/`ac.backendService.ports` and the matching `customPolicies` in `sfg/override.yaml` | 30202, 30201 |
+| CPU architecture (another platform than s390x) | `arch` in `sfg/override.yaml`; `nodeSelector` in `db2/db2.yaml` | s390x |
+| Demo names | `DEMO_*` in `.env` (step 06) | Lakeshore Savings Bank to Granite Clearing House |
+
+Namespaces `sfg` and `db2` are fixed: `sfg/rbac.yaml` and `setupCfg.dbHost` depend on them.
 
 ## Repository layout
 
@@ -45,11 +67,12 @@ Later configuration changes: edit `sfg/override.yaml`, then `scripts/05-upgrade-
 | --- | --- |
 | `sfg/override.yaml` | Helm values layered on the chart's `values.yaml`; `CLUSTER_DOMAIN` is filled in at install time |
 | `sfg/rbac.yaml` | Role and RoleBinding the chart README asks for |
+| `sfg/demo-template.json` | Routing channel template for the demo, as the SFG REST API takes it; `06-configure-demo.sh` fills in the name and file pattern |
 | `db2/db2.yaml` | Db2 Community Edition Service and StatefulSet (s390x-pinned, 50 Gi RWO volume) |
 | `db2/create-sfgdb.sql` | Creates SFGDB with 32 KB pages and UTF-8, sizes transaction logs |
 | `scripts/` | Numbered steps above, plus `status.sh` and `uninstall.sh` |
 | `.env.example` | Template for credentials; copy to `.env` (git-ignored) |
-| `ibm-sfg-prod/`, `build/` | Downloaded chart and rendered override; git-ignored |
+| `ibm-sfg-prod/`, `build/` | Downloaded chart; rendered `override.yaml`, `k8s-api-egress.yaml` and the demo's sample file; git-ignored |
 
 ## Prerequisites
 
@@ -58,9 +81,9 @@ Later configuration changes: edit `sfg/override.yaml`, then `scripts/05-upgrade-
 | OpenShift | 4.19 to 4.22 (chart README), s390x workers | `oc version`; `oc get nodes -L kubernetes.io/arch` |
 | Helm | 3.21+ or 4.2+ (chart README) | `helm version` |
 | Entitlement key | Covers Sterling File Gateway certified containers | myibm.ibm.com/products-services/containerlibrary |
-| Tools | `oc`, `helm`, `skopeo`, `jq`, `yq` (mikefarah v4) | `which skopeo jq yq` |
+| Tools | `oc`, `helm`, `skopeo`, `jq` 1.6+, `yq` (mikefarah v4), `curl`; the scripts also run under macOS's bash 3.2 | `which skopeo jq yq curl` |
 | Capacity (requests) | About 6 cores / 10 GiB for ASI + AC + API, 2 cores / 8 GiB for Db2, plus 2 cores / 4 GiB for the one-time DB setup job | `oc adm top nodes` |
-| Storage | An RWO block storage class for Db2 (default `ocs-storagecluster-ceph-rbd`; set `DB2_STORAGE_CLASS` in `.env` otherwise) | `oc get sc` |
+| Storage | An RWO storage class for Db2 (default `ocs-storagecluster-ceph-rbd`; set `DB2_STORAGE_CLASS` in `.env` otherwise; `02-deploy-db2.sh` stops if the class does not exist). An NFS class works only if the export has `no_root_squash` (see Troubleshooting) | `oc get sc` |
 | DNS | Wildcard `*.apps.<cluster domain>` resolves | `oc get ingresses.config/cluster -o jsonpath='{.spec.domain}'` |
 
 SFG supports Db2, Oracle and SQL Server only. PostgreSQL (CloudNativePG) cannot be used.
@@ -80,7 +103,7 @@ global:
 ```
 
 ### 02: Db2
-Creates the `db2` namespace and the `db2-sa` service account with the privileged SCC (the Db2 CE image adjusts kernel IPC settings at start-up). Creates the `db2-env` secret from `.env` and applies `db2/db2.yaml`, then waits for `Setup has completed`. It then creates SFGDB with 32 KB pages and UTF-8 (some SFG tables need 32 KB pages). Transaction logs are sized to 20 primary logs of 256 MB, following B2Bi performance guidance. Re-running the script skips database creation if SFGDB exists.
+Creates the `db2` namespace and the `db2-sa` service account with the privileged SCC (the Db2 CE image adjusts kernel IPC settings at start-up). Creates the `db2-env` secret from `.env` and applies `db2/db2.yaml`, then waits for `Setup has completed` in the Db2 log. If the log reports that instance setup failed, the script stops straight away and prints the first Db2 error (the pod can show Ready while setup fails and restarts). It then creates SFGDB with 32 KB pages and UTF-8 (some SFG tables need 32 KB pages). Transaction logs are sized to 20 primary logs of 256 MB, following B2Bi performance guidance. Re-running the script skips database creation if SFGDB exists.
 
 Db2 Community Edition is capped at 4 cores / 16 GB. Before choosing a tag, confirm in the Software Product Compatibility Report that the Db2 level is supported for B2Bi/SFG 6.2.2. To use Db2 on a RHEL s390x guest instead, run `db2/create-sfgdb.sql` there and change `setupCfg.dbHost`. If that guest is outside the cluster network, also add an egress policy (see Troubleshooting).
 
@@ -88,7 +111,7 @@ Db2 Community Edition is capped at 4 cores / 16 GB. Before choosing a tag, confi
 Creates the `sfg` namespace and the pull secret `ibm-entitlement-key`; the chart picks that name up automatically. Also creates the secrets `sfg-system-passphrase-secret` (`SYSTEM_PASSPHRASE`) and `sfg-db-secret` (`DB_USER`, `DB_PASSWORD`), and applies the RBAC. The chart runs under the restricted / restricted-v2 SCCs; no custom SCC is needed.
 
 ### 04: install
-Renders `build/override.yaml` with the cluster's apps domain, runs `helm template` as a validation pass, then `helm install --timeout 90m`. The DB setup job is a pre-install hook, so `helm install` is silent for 20-30 minutes while the schema loads. A healthy run goes like this:
+Renders `build/override.yaml` with the cluster's apps domain and `build/k8s-api-egress.yaml` with the API server endpoints (see below), runs `helm template` as a validation pass, then `helm install --timeout 90m`. The DB setup job is a pre-install hook, so `helm install` is silent for 20-30 minutes while the schema loads. A healthy run goes like this:
 
 1. TLS setup job completes (self-signed certificates for internal HTTPS).
 2. `db-setup` job runs 20-30 minutes and completes.
@@ -110,30 +133,94 @@ Renders `build/override.yaml` with the cluster's apps domain, runs `helm templat
 | `ac.backendService.ports` | `sftp-1` 30201 | SFTP adapter port; for NodePort the chart sets nodePort = port, so it must be in 30000-32767 |
 | `asi.backendService.ports` | `adapter-1` 30202 | Spare adapter port; distinct to avoid a NodePort clash |
 | `asi`/`ac.networkPolicies.ingress.customPolicies` | allow TCP 30202 / 30201 | Chart denies ingress except Routes and its own ports |
+| `global.networkPolicies.egress.customPolicies` (generated, `build/k8s-api-egress.yaml`) | `allow-k8s-api`: the API server endpoint IPs, TCP 6443 | Chart bug: `np-egress-allow-k8s-endpoints` looks up the `kubernetes` Endpoints in the release namespace instead of `default`, renders with no rules, and the deny-all egress policy blocks SFG pods from the API server. `04`/`05` read the endpoints from `default` and pass this file after `build/override.yaml` |
 | `purge.schedule` | `0 2 * * *` | Mandatory while purge is enabled |
+| `env.tz` | `UTC` | File Gateway stores Activity times in UTC and shows them as-is under the server time zone label; with `America/New_York` a file uploaded in the evening is stamped the next day and the default Activity search misses it |
 | `appLogsPVC`, `appDocumentsPVC` | disabled | Logs to pod console; documents in Db2 |
+| `api.env.extraEnvs`: `PROPERTY_b2bapis_userU2022allowSuperUserAccess` | `"true"` | **POC only; do not use in real environments.** Lets superusers call the B2B REST API so `06-configure-demo.sh` can run as `admin`; see step 06 |
+
+### 06: configure the demo
+
+`06-configure-demo.sh` builds option A below through the REST APIs on the API server, so the demo can be rebuilt after a reinstall. The partners are fictional: Lakeshore Savings Bank (`lakeshorebank`, producer) sends its daily ACH payment batch to Granite Clearing House (`graniteclearing`, consumer) in community `finserv_demo`, through template `ach_bank_to_clearing` (Text files matching `.+\.txt`, delivered to `/${ConsumerName}/Inbox` under their original name). Every object is created only if missing, so the script can be re-run. It also writes a sample NACHA-style payroll batch, `build/ACH_LAKESHORE_<date>_001.txt`, and prints the demo steps: upload it in myFileGateway as `lakeshorebank` to `/`, watch it in File Gateway Activity, download it as `graniteclearing`. `06-configure-demo.sh --check <file name>` then confirms the file routed and reached the consumer, or says where it stopped.
+
+The upload is done by hand on purpose, as the live part of the demo, and has to be: File Gateway takes the producer from the user who adds the file, not from the mailbox. A file added through the mailbox API by the API user arrives in `/lakeshorebank` and fails with `NullPointerException ... "producer" is null`. Names, the template and the pattern can be overridden with `DEMO_COMMUNITY`, `DEMO_PRODUCER`, `DEMO_CONSUMER`, `DEMO_TEMPLATE` and `DEMO_FILE_PATTERN` in `.env`.
+
+| Object | API |
+| --- | --- |
+| Community, partners (user, mailboxes and permissions come with the partner), routing channel, `--check` (`fgarrivedfiles`, `fgroutes`) | B2B REST API, `https://sfg-api.<domain>/B2BAPIs/svc/` (Swagger: `.../B2BAPIs/svc/swagger.json`) |
+| Routing channel template (the B2B API has no template resource) | SFG REST API, `https://sfg-api.<domain>/sfgapis/routingchanneltemplates/` (OpenAPI: `.../sfgapis/v3/api-docs`) |
+
+**API user.** The B2B API's login check (`AuthHelper` in `b2biAPIs.jar`) accepts a superuser only when `user.allowSuperUserAccess=true` in `b2bAPIs.properties`; otherwise it needs a user with the `APIUser` permission assigned to the user itself. With the shipped `false`, `admin` and `fg_sysadmin` (`SUPER_USER=1`) get `401 API000472: Unauthorized`, logged as "Invalid username/password combination" even though the password is right.
+
+This POC sets it to `true` from `sfg/override.yaml` (`api.env.extraEnvs`: the container start script, `b2biDockerStart.sh`, turns `PROPERTY_<file>_<key>` variables into properties, with `U2022` for `.`), so the script runs as `admin` and no API user has to be created. It is applied at install time by `04`; on a release installed without it, `05-upgrade-sfg.sh` applies it and restarts only the API pod. Tested on 6.2.2.2: `admin` passes the access check, reads, and creates and deletes objects.
+
+After `04` completes:
+
+1. Log in to the B2Bi dashboard once as `admin` / `password`. It forces a password change.
+2. In `.env`: `SFG_API_USER=admin`, `SFG_API_PASSWORD=<the new password>`, and `DEMO_PARTNER_PASSWORD` (6+ characters; it becomes the myFileGateway password of both partners).
+3. `scripts/06-configure-demo.sh`, then the upload in option A, then `--check`.
+
+> **Do not do this in a real environment.** It opens the whole B2B REST API (users, partners, certificates, business processes) to every superuser account, which IBM advises against. Remove the `extraEnvs` entry from `sfg/override.yaml`, and give the script a dedicated user instead: in the dashboard, Accounts > User Accounts > Create New Account, local authentication, no superuser group, the `APIUser` permission, and the `fg_architects` and `fg_provisioners` groups; put it in `.env` as `SFG_API_USER` / `SFG_API_PASSWORD`. (This was tested with a user `sfgapi`. If the API answers "Your account has been locked" right after you create or edit the user, close its page in the dashboard: that is the dashboard's edit lock on the record, and it clears within about a minute.)
+
+The template API's field values differ from the UI labels: roles are `P` and `C`, layer types are `FGSYS_PFLT_TEXT` / `FGSYS_CFLT_TEXT`, and the delivery channel template must repeat the template name (without it the create fails with a `NullPointerException` in `cfgapi.log` and HTTP 500).
 
 ## Log in and smoke test
 
 | UI | URL | First login |
 | --- | --- | --- |
-| B2Bi dashboard | `https://sfg-asi.<domain>/dashboard` | `admin` / `password`; change it at once |
+| B2Bi dashboard | `https://sfg-asi.<domain>/dashboard` | `admin` / `password`; it forces a change at first login (put the new one in `.env` for step 06) |
 | File Gateway | `https://sfg-asi.<domain>/filegateway` | `fg_sysadmin`; set its password from the dashboard if the default fails |
-| myFileGateway | `https://sfg-asi.<domain>/myfilegateway` | A partner user |
+| myFileGateway | `https://sfg-asi.<domain>/myfilegateway` | A partner user: `lakeshorebank` or `graniteclearing` with `DEMO_PARTNER_PASSWORD` once step 06 has run |
 | Property UI | `https://sfg-api.<domain>/propertyUI` | `admin` |
 
 In the dashboard, **Operations > System > Troubleshooter** should show an ASI node and an AC node.
 
-**A. HTTP upload (database, routing, UI).** In File Gateway, create a community, then partners `acme` (producer) and `globex` (consumer). Then create a static routing channel template and a channel acme to globex. Upload a file as `acme` in myFileGateway and confirm it in File Gateway **Activity**.
+**A. HTTP upload (database, routing, UI).** Lakeshore Savings Bank (`lakeshorebank`) sends an ACH payment file to Granite Clearing House (`graniteclearing`). `06-configure-demo.sh` does steps 1 to 4 and writes the sample file; to build the same thing by hand, do steps 1 to 4 in File Gateway (`https://sfg-asi.<domain>/filegateway`, not the B2Bi dashboard) as `fg_sysadmin`. Partner user IDs must be at least 5 characters.
+
+1. **Community.** Participants > Communities > Create: name `finserv_demo`; partners initiate connections to push and to pull files; no listening protocols; no notifications.
+2. **Partners.** Participants > Partners > Create, both in community `finserv_demo`, each with a user ID and password:
+   - `lakeshorebank`: producer of data, initiates connections.
+   - `graniteclearing`: consumer of data, initiates connections to pull files (not "listening").
+3. **Routing channel template.** Routes > Templates > Create. The name may hold only letters, digits, spaces and underscores, so `ach_bank_to_clearing`, not `ach-bank-to-clearing`. Use exactly these values (`sfg/demo-template.json` holds the same settings):
+
+   | Page | Setting | Value |
+   | --- | --- | --- |
+   | Type | Template type | Static |
+   | Groups | Producer and consumer group | All Partners |
+   | Mailbox paths | Producer mailbox path | `/${ProducerName}` |
+   | | Consumer mailbox path | `/${ConsumerName}/Inbox` (not `/Inbox`, which delivers to a system mailbox no partner can see) |
+   | Producer file structure | Type / file name pattern | Text / `.+\.txt` (a Java regex that must match the whole name: `.txt` alone matches only 4-character names; `.+` takes any file) |
+   | Consumer file structure | Type / file name format | Text / `${ProducerFilename}` (a literal such as `.txt` renames every delivered file to that literal) |
+
+   An empty mailbox path makes the save fail with `NullPointerException ... "mailboxFormat" is null` in the ASI log rather than a validation message. To change a template that a channel uses, delete the channel first and recreate it afterwards.
+4. **Routing channel.** Routes > Channels > Create: template `ach_bank_to_clearing`, producer `lakeshorebank`, consumer `graniteclearing`.
+5. **Send.** In a private browser window (File Gateway and myFileGateway share a host, so a normal window reuses the `fg_sysadmin` session, which myFileGateway rejects with "The user (fg_sysadmin) is not allowed to use this application"), log in to `https://sfg-asi.<domain>/myfilegateway` as `lakeshorebank`. Upload Files: Mailbox Path **`/`**, file `build/ACH_LAKESHORE_<date>_001.txt` (or any small `.txt`). Check that the dropdown really shows `/` before Send; it defaults to `/Inbox`. myFileGateway shows paths relative to the partner's home mailbox: `/` is `/lakeshorebank`, the producer mailbox the template watches; `/Inbox` is `/lakeshorebank/Inbox`, where files *to* lakeshorebank land, and is not routed. Large files through the browser can fail with `Early EOF`; use SFTP for those.
+6. **Watch.** In File Gateway, Routes > Activity, search. The file shows Routed, delivery Complete; open it for the event timeline. Use "Change to local time zone" (top right) so times match your clock; the server runs on UTC (see `env.tz`). A failed file shows its `FG_` error code here, and after a template fix it can be replayed.
+7. **Receive.** Log in to myFileGateway as `graniteclearing`: Download Files shows the file under `/Inbox` with its original name.
+
+Check from the workstation (uses `SFG_API_USER` / `SFG_API_PASSWORD` from `.env`):
+
+```bash
+scripts/06-configure-demo.sh --check ACH_LAKESHORE_<date>_001.txt
+# arrived file: Routed / route: graniteclearing Complete / Delivered: ...
+```
+
+Or from Db2 (state `Routed`, delivered message in `/graniteclearing/Inbox`):
+
+```bash
+oc exec db2-0 -n db2 -- su - db2inst1 -c "db2 connect to SFGDB >/dev/null; \
+  db2 \"select varchar(file_name,40), varchar(mailbox_path,20), varchar(state,12) from fg_arrivedfile order by createts desc fetch first 5 rows only\"; \
+  db2 \"select varchar(b.path,20), varchar(m.message_name,40) from mbx_message m join mbx_mailbox b on m.mailbox_id=b.mailbox_id order by m.message_id desc fetch first 5 rows only\""
+```
 
 **B. SFTP through the NodePort (adapter container, Service, network policy).** Create an SSH host identity key in the dashboard. Then create an SFTP Server Adapter listening on `30201`, with the AC node as its environment. Then:
 
 ```bash
 WORKER=$(oc get nodes -l node-role.kubernetes.io/worker -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
-sftp -P 30201 acme@${WORKER}
+sftp -P 30201 lakeshorebank@${WORKER}
 ```
 
-Menu names in the SFG UIs are from general product knowledge, not verified against 6.2.2.2.
+Option A was run on 6.2.2.2, both by hand and with `06-configure-demo.sh` (the menu paths, the template name rule, the regex and variable behaviour and the error messages above are observed). Option B's menu names are from general product knowledge and not yet verified against 6.2.2.2.
 
 ## Troubleshooting
 
@@ -142,16 +229,27 @@ Menu names in the SFG UIs are from general product knowledge, not verified again
 | `helm template`/`install` fails with a message such as "Please specify the purge schedule" | A field `validation.tpl` requires is empty | Set it; re-run until `helm template` renders |
 | `ImagePullBackOff`, `no matching manifest for linux/s390x` | Pinned digest is single-arch | Blank that digest (step 01) and run `05-upgrade-sfg.sh` |
 | `ImagePullBackOff`, `unauthorized` | Pull secret missing/misnamed, or key lacks SFG entitlement | Re-run `03-sfg-prereqs.sh`; check the key |
+| `postinstall-patch-ingress-job` hangs; log repeats `dial tcp 172.30.0.1:443: i/o timeout` | No egress rule to the API server (chart bug above); install was run without `build/k8s-api-egress.yaml` | When `helm install` finishes, run `05-upgrade-sfg.sh`; the job runs again as a post-upgrade hook and patches the Routes' destination CA |
 | `db-setup`: cannot connect to the database | Host, port, `dbData` or credentials wrong; Db2 still starting | `oc exec -it db2-0 -n db2 -- su - db2inst1 -c "db2 connect to SFGDB user db2inst1"` |
 | `db-setup`: `SQL0964C` transaction log full | Log space too small | Raise `LOGPRIMARY`/`LOGSECOND`, `helm uninstall`, drop and recreate SFGDB, re-run `02` and `04` |
 | `db-setup`: page size or tablespace errors | SFGDB created without 32 KB pages | Drop and recreate SFGDB |
 | Db2 pod `CrashLoopBackOff` at start | Privileged SCC missing for `db2-sa` | Re-run `02-deploy-db2.sh` |
+| Db2 log: home directory `/database/config/db2inst1` `is not owned by the user "db2inst1"` | NFS storage class exports with `root_squash`, so Db2 cannot change file ownership | Add `no_root_squash` to the export on the NFS server and run `exportfs -ra`, then delete the `db2` StatefulSet and PVC `db2vol-db2-0` (files from the failed attempt keep the wrong owner) and re-run `02-deploy-db2.sh` |
 | SFG pods `Pending` | Not enough CPU/memory on s390x workers | Lower `asi`/`ac`/`api.resources.requests` for the POC |
 | ASI restarts on first start | Startup probe exhausted (300 s + 6 x 60 s) | `asi.startupProbe.failureThreshold: 12` |
 | Route returns 503 | Pod not Ready, or re-encrypt TLS mismatch | Wait; if persistent, set `*.ingress.internal.tls.enabled` and `*.internalAccess.enableHttps` to `false` |
 | SFTP refused on 30201 | Adapter disabled, wrong node or port, or policy missing | Adapter on AC node at 30201; `oc get networkpolicy -n sfg` |
 | Backend Service validation error | `nodePort` leftovers or port outside 30000-32767 | Keep port = nodePort inside the range |
 | External Db2 unreachable | Default egress allows in-cluster only | `global.networkPolicies.egress.customPolicies` with an `ipBlock` for the DB host:50000 |
+| `05-upgrade-sfg.sh` fails: `conflict with "kubectl-patch" ... .spec.egress` | A resource Helm owns was changed with `oc patch`; Helm 4 uses server-side apply and will not overwrite another field manager | `scripts/05-upgrade-sfg.sh --force-conflicts` (extra arguments go to `helm upgrade`) |
+| Browser: `PR_ADDRESS_NOT_AVAILABLE_ERROR` for `sfg-asi.<domain>` | The workstation cannot reach the cluster: VPN down or reconnected (`curl` from the same machine fails too) | Reconnect the VPN and restart the browser |
+| No Participants menu | Logged in to the B2Bi dashboard (`/dashboard`), not File Gateway | Open `https://sfg-asi.<domain>/filegateway` |
+| myFileGateway: "The user (fg_sysadmin) is not allowed to use this application" | Same host as File Gateway, so the browser reuses the admin session | Private window, log in as a partner |
+| Uploaded file never appears in Activity; it sits in the partner's `/Inbox` | Uploaded to `/Inbox` (the dropdown default), which is the partner's delivery mailbox | Upload to `/` |
+| Activity: Failed, `FG_0550: No routing channels matched the producer file structure` | File name does not match the template's pattern (a Java regex over the whole name) | Fix the pattern (`.+\.txt`), then Replay the file in Activity |
+| Activity: Failed, `"producer" is null` | File added by a user that belongs to no partner (for example through the mailbox API as the API user) | Upload as the producer partner |
+| Activity search empty although the file was delivered | Server time zone other than UTC: Activity times are stored in UTC and the default search misses "future" files | `env.tz: "UTC"` (the shipped value); otherwise widen the date range past today |
+| B2B API `401 API000472: Unauthorized` | Wrong password (the dashboard forces a change at first login), or a superuser without `user.allowSuperUserAccess=true`, or a non-superuser without an explicitly assigned `APIUser` permission | Step 06 |
 
 ## After the POC works
 

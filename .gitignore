@@ -5,3 +5,8 @@
 ibm-sfg-prod/
 *.tgz
 build/
+# Local editor, OS and Claude Code files
+.DS_Store
+.vscode/
+.idea/
+.claude/settings.local.json
