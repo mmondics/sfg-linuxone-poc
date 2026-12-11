@@ -1,0 +1,28 @@
+# RBAC for the SFG release (from the chart README). Applied by scripts/03-sfg-prereqs.sh.
+---
+kind: Role
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: ibm-sfg-role-sfg
+  namespace: sfg
+rules:
+  - apiGroups: ['route.openshift.io']
+    resources: ['routes','routes/custom-host']
+    verbs: ['get', 'watch', 'list', 'patch', 'update']
+  - apiGroups: ['','batch']
+    resources: ['secrets','configmaps','persistentvolumes','persistentvolumeclaims','pods','services','cronjobs','jobs']
+    verbs: ['create', 'get', 'list', 'delete', 'patch', 'update']
+---
+kind: RoleBinding
+apiVersion: rbac.authorization.k8s.io/v1
+metadata:
+  name: ibm-sfg-rolebinding-sfg
+  namespace: sfg
+subjects:
+  - kind: ServiceAccount
+    name: default
+    namespace: sfg
+roleRef:
+  kind: Role
+  name: ibm-sfg-role-sfg
+  apiGroup: rbac.authorization.k8s.io

@@ -1,0 +1,103 @@
+# Override file for ibm-sfg-prod 3.2.5 (SFG 6.2.2.2_1) on OpenShift on LinuxONE.
+# CLUSTER_DOMAIN is filled in by scripts/04-install-sfg.sh from the cluster's ingress config.
+# Secrets referenced here are created by scripts/03-sfg-prereqs.sh.
+
+global:
+  license: true
+  licenseType: "non-prod"          # POC / test entitlement
+  # image.repository/tag/digest come from the chart. If the pinned digest is not a
+  # multi-arch index, blank the digest here so the tag is used (runbook step 4).
+
+arch:
+  amd64: "0 - Do not use"
+  ppc64le: "0 - Do not use"
+  s390x: "3 - Most preferred"
+
+# Db2 JDBC driver comes from IBM's sfg-resources init image, so no resources PVC.
+resourcesInit:
+  enabled: true
+appResourcesPVC:
+  enabled: false
+appLogsPVC:
+  enabled: false                   # logs go to pod console (logs.enableAppLogOnConsole)
+appDocumentsPVC:
+  enabled: false                   # documents stored in the database (default)
+
+persistence:
+  enabled: true
+  useDynamicProvisioning: true
+
+ingress:
+  enabled: true                    # creates OpenShift Routes
+
+dataSetup:
+  enabled: true                    # fresh database: create schema + factory data
+  upgrade: false
+
+env:
+  tz: "America/New_York"
+
+setupCfg:
+  licenseAcceptEnableSfg: true
+  systemPassphraseSecret: sfg-system-passphrase-secret
+  dbVendor: DB2
+  dbHost: db2.db2.svc.cluster.local
+  dbPort: 50000
+  dbData: SFGDB
+  dbDrivers: db2jcc4.jar
+  dbCreateSchema: true
+  dbSecret: sfg-db-secret
+  adminEmailAddress: admin@example.com
+  smtpHost: localhost
+
+purge:
+  enabled: true
+  schedule: "0 2 * * *"
+
+asi:
+  replicaCount: 1
+  backendService:
+    type: NodePort
+    ports:
+      - name: adapter-1
+        port: 30202
+        targetPort: 30202
+        nodePort: 30202
+        protocol: TCP
+  ingress:
+    internal:
+      host: "sfg-asi.CLUSTER_DOMAIN"
+  networkPolicies:
+    ingress:
+      customPolicies:
+        - name: allow-asi-adapter
+          ports:
+            - protocol: TCP
+              port: 30202
+
+ac:
+  replicaCount: 1
+  backendService:
+    type: NodePort
+    ports:
+      - name: sftp-1
+        port: 30201
+        targetPort: 30201
+        nodePort: 30201
+        protocol: TCP
+  ingress:
+    internal:
+      host: "sfg-ac.CLUSTER_DOMAIN"
+  networkPolicies:
+    ingress:
+      customPolicies:
+        - name: allow-ac-sftp
+          ports:
+            - protocol: TCP
+              port: 30201
+
+api:
+  replicaCount: 1
+  ingress:
+    internal:
+      host: "sfg-api.CLUSTER_DOMAIN"

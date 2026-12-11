@@ -1,0 +1,6 @@
+-- Run inside the Db2 pod as db2inst1:  db2 -tvf /tmp/db2-create-sfgdb.sql
+-- 32 KB pages: some B2Bi/SFG tables need them. UTF-8 codeset is required.
+CREATE DATABASE SFGDB AUTOMATIC STORAGE YES USING CODESET UTF-8 TERRITORY US COLLATE USING SYSTEM PAGESIZE 32768;
+-- B2Bi performance guidance: at least 20 primary logs of 256 MB (65536 x 4K pages).
+UPDATE DB CFG FOR SFGDB USING LOGFILSIZ 65536 LOGPRIMARY 20 LOGSECOND 12;
+UPDATE DB CFG FOR SFGDB USING LOCKLIST AUTOMATIC MAXLOCKS AUTOMATIC;

@@ -1,0 +1,7 @@
+# Real credentials live only here
+.env
+*.local.yaml
+# Downloaded IBM chart and rendered output (re-created by scripts)
+ibm-sfg-prod/
+*.tgz
+build/

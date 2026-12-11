@@ -1,0 +1,71 @@
+# Db2 Community Edition (non-production) for the SFG proof of concept.
+# Applied by scripts/02-deploy-db2.sh, which also creates the db2-sa service account,
+# grants it the privileged SCC and creates the db2-env secret from .env.
+# STORAGE_CLASS is substituted by the script.
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: db2
+  namespace: db2
+spec:
+  type: ClusterIP
+  selector:
+    app: db2
+  ports:
+  - name: db2
+    port: 50000
+    targetPort: 50000
+    protocol: TCP
+---
+apiVersion: apps/v1
+kind: StatefulSet
+metadata:
+  name: db2
+  namespace: db2
+spec:
+  serviceName: db2
+  replicas: 1
+  selector:
+    matchLabels:
+      app: db2
+  template:
+    metadata:
+      labels:
+        app: db2
+    spec:
+      serviceAccountName: db2-sa
+      nodeSelector:
+        kubernetes.io/arch: s390x
+      containers:
+      - name: db2
+        # Confirm this tag has an s390x manifest before applying (see runbook step 2).
+        image: icr.io/db2_community/db2:11.5.9.0
+        imagePullPolicy: IfNotPresent
+        securityContext:
+          privileged: true
+        envFrom:
+        - secretRef:
+            name: db2-env
+        ports:
+        - containerPort: 50000
+          name: db2
+        resources:
+          requests:
+            cpu: "2"
+            memory: 8Gi
+          limits:
+            cpu: "4"        # Community Edition is capped at 4 cores / 16 GB
+            memory: 12Gi
+        volumeMounts:
+        - name: db2vol
+          mountPath: /database
+  volumeClaimTemplates:
+  - metadata:
+      name: db2vol
+    spec:
+      accessModes: ["ReadWriteOnce"]
+      storageClassName: STORAGE_CLASS   # any RWO block class works
+      resources:
+        requests:
+          storage: 50Gi
