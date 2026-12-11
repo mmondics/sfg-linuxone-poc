@@ -42,6 +42,7 @@ scripts/status.sh                 # pods, jobs, routes, NodePorts
 # DEMO_PARTNER_PASSWORD in .env; see step 06
 scripts/06-configure-demo.sh      # community, partners, routing; sample ACH file in build/
 scripts/06-configure-demo.sh --check ACH_LAKESHORE_<date>_001.txt   # after the upload: delivered?
+scripts/07-configure-sftp.sh --test   # SFTP adapter on the AC node; sends a file over SFTP end to end
 ```
 
 Later configuration changes: edit `sfg/override.yaml`, then `scripts/05-upgrade-sfg.sh` (runs `helm upgrade` with `dataSetup.enabled=false`).
@@ -58,6 +59,7 @@ Nothing in the repo names a particular cluster: the scripts read the apps domain
 | Adapter NodePorts (must be free on the cluster) | `asi`/`ac.backendService.ports` and the matching `customPolicies` in `sfg/override.yaml` | 30202, 30201 |
 | CPU architecture (another platform than s390x) | `arch` in `sfg/override.yaml`; `nodeSelector` in `db2/db2.yaml` | s390x |
 | Demo names | `DEMO_*` in `.env` (step 06) | Lakeshore Savings Bank to Granite Clearing House |
+| Address SFTP clients use | `DEMO_SFTP_HOST` in `.env` (step 07) | first worker node's InternalIP |
 
 Namespaces `sfg` and `db2` are fixed: `sfg/rbac.yaml` and `setupCfg.dbHost` depend on them.
 
@@ -164,6 +166,18 @@ After `04` completes:
 
 The template API's field values differ from the UI labels: roles are `P` and `C`, layer types are `FGSYS_PFLT_TEXT` / `FGSYS_CFLT_TEXT`, and the delivery channel template must repeat the template name (without it the create fails with a `NullPointerException` in `cfgapi.log` and HTTP 500).
 
+### 07: add SFTP to the demo
+
+`07-configure-sftp.sh` (run after 06; it uses the same partners) makes the AC server an SFTP endpoint, through the B2B REST API:
+
+1. **Host key** `sfg_demo_sftp_host_key`: an RSA key generated in `build/sftp/` (git-ignored) and uploaded with `sshuseridentitykeys`. The API has no host identity key resource, but B2B Integrator keeps host and user identity keys in the same table (`SSH_KEY_PAIR`), and the adapter takes this key as its host key.
+2. **Adapter** `DEMO_SFTP_SERVER`: an SFTP Server Adapter 2.0 (`serviceinstances`) on the AC node (`node1AC1`, read from the AC pod), listening on the `sftp-1` target port of the AC backend Service (30201), password or public-key login, documents stored in Db2.
+3. **Check**: waits until the NodePort answers, confirms it presents the uploaded key's fingerprint, and writes `build/sftp/known_hosts` for clients.
+
+`07-configure-sftp.sh --test` then runs the whole flow without a browser: it uploads a copy of the sample ACH file as `lakeshorebank`, waits for File Gateway to route it, downloads it as `graniteclearing` from `/Inbox` and compares the two. Unlike the myFileGateway upload, an SFTP upload is made by the partner itself, so it routes. The login uses `DEMO_PARTNER_PASSWORD` through `SSH_ASKPASS` (OpenSSH 8.4+) or `sshpass`, never on the command line. Clients reach the NodePort on any node's IP; set `DEMO_SFTP_HOST` in `.env` if your workstation reaches the cluster another way.
+
+Service instance API details: `definitionName` takes the type name (`SFTPServerAdapter20`) although the API documents an integer; `description` may not contain spaces; `instParms` is a string of `'Name':'value',` pairs; creating the adapter can outlast the router's 30 s timeout (HTTP 504) while the create goes on; an update must send every field (a partial body fails with a `NullPointerException`); delete takes the numeric `serviceId`, not the name. An adapter created right after a same-named one was deleted was once saved and enabled but not started; disabling and re-enabling it through the API started it, and the script does that if the port does not answer within a minute.
+
 ## Log in and smoke test
 
 | UI | URL | First login |
@@ -213,14 +227,19 @@ oc exec db2-0 -n db2 -- su - db2inst1 -c "db2 connect to SFGDB >/dev/null; \
   db2 \"select varchar(b.path,20), varchar(m.message_name,40) from mbx_message m join mbx_mailbox b on m.mailbox_id=b.mailbox_id order by m.message_id desc fetch first 5 rows only\""
 ```
 
-**B. SFTP through the NodePort (adapter container, Service, network policy).** Create an SSH host identity key in the dashboard. Then create an SFTP Server Adapter listening on `30201`, with the AC node as its environment. Then:
+**B. SFTP through the NodePort (adapter container, Service, network policy).** The same transfer over SFTP. `07-configure-sftp.sh` creates the host key and the adapter (step 07) and prints these commands with your node IP filled in; `--test` runs them for you.
 
 ```bash
 WORKER=$(oc get nodes -l node-role.kubernetes.io/worker -o jsonpath='{.items[0].status.addresses[?(@.type=="InternalIP")].address}')
-sftp -P 30201 lakeshorebank@${WORKER}
+# as the producer: put the file in its home directory "/" (not "/Inbox"); password = DEMO_PARTNER_PASSWORD
+sftp -P 30201 -o UserKnownHostsFile=build/sftp/known_hosts lakeshorebank@${WORKER}
+sftp> put build/ACH_LAKESHORE_<date>_001.txt
+# as the consumer, once Activity shows it delivered
+sftp -P 30201 -o UserKnownHostsFile=build/sftp/known_hosts graniteclearing@${WORKER}
+sftp> get Inbox/ACH_LAKESHORE_<date>_001.txt
 ```
 
-Option A was run on 6.2.2.2, both by hand and with `06-configure-demo.sh` (the menu paths, the template name rule, the regex and variable behaviour and the error messages above are observed). Option B's menu names are from general product knowledge and not yet verified against 6.2.2.2.
+Both options were run on 6.2.2.2: option A by hand and with `06-configure-demo.sh`, option B with `07-configure-sftp.sh --test` (the menu paths, the template name rule, the regex and variable behaviour, the API details and the error messages above are observed).
 
 ## Troubleshooting
 
@@ -238,7 +257,8 @@ Option A was run on 6.2.2.2, both by hand and with `06-configure-demo.sh` (the m
 | SFG pods `Pending` | Not enough CPU/memory on s390x workers | Lower `asi`/`ac`/`api.resources.requests` for the POC |
 | ASI restarts on first start | Startup probe exhausted (300 s + 6 x 60 s) | `asi.startupProbe.failureThreshold: 12` |
 | Route returns 503 | Pod not Ready, or re-encrypt TLS mismatch | Wait; if persistent, set `*.ingress.internal.tls.enabled` and `*.internalAccess.enableHttps` to `false` |
-| SFTP refused on 30201 | Adapter disabled, wrong node or port, or policy missing | Adapter on AC node at 30201; `oc get networkpolicy -n sfg` |
+| SFTP refused on 30201 | Adapter missing, disabled or not started, wrong node or port, or policy missing | Re-run `07-configure-sftp.sh` (it re-enables an adapter that does not answer); check the adapter is on the AC node at 30201; `oc get networkpolicy -n sfg` |
+| `sftp`: `Host key verification failed` | The host key changed (for example after a reinstall) and `build/sftp/known_hosts` is stale | Re-run `07-configure-sftp.sh`; it rewrites the file after checking the fingerprint against SFG |
 | Backend Service validation error | `nodePort` leftovers or port outside 30000-32767 | Keep port = nodePort inside the range |
 | External Db2 unreachable | Default egress allows in-cluster only | `global.networkPolicies.egress.customPolicies` with an `ipBlock` for the DB host:50000 |
 | `05-upgrade-sfg.sh` fails: `conflict with "kubectl-patch" ... .spec.egress` | A resource Helm owns was changed with `oc patch`; Helm 4 uses server-side apply and will not overwrite another field manager | `scripts/05-upgrade-sfg.sh --force-conflicts` (extra arguments go to `helm upgrade`) |
