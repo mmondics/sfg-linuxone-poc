@@ -27,22 +27,60 @@ flowchart LR
 
 ## Quick start
 
+Run the scripts in order from the repo root. Each one stops with an error message if something it depends on is missing. [What each step does](#what-each-step-does) covers each script in detail.
+
+**1. Set up credentials and log in.** `.env` holds every secret the scripts use and is git-ignored. Get the entitlement key from the IBM Container Library; pick the Db2 password and the SFG system passphrase yourself, and keep the passphrase, because upgrades need it.
+
 ```bash
-cp .env.example .env              # fill in ENTITLEMENT_KEY, DB2_PASSWORD, SYSTEM_PASSPHRASE
-oc login ...                      # cluster-admin on the LinuxONE cluster
+cp .env.example .env              # then fill in ENTITLEMENT_KEY, DB2_PASSWORD, SYSTEM_PASSPHRASE
+oc login ...                      # as cluster-admin: the scripts create namespaces, an SCC binding and RBAC
+```
 
-scripts/00-get-chart.sh           # helm pull ibm-sfg-prod 3.2.5 into ./ibm-sfg-prod
-scripts/01-check-images.sh        # every pinned image has an s390x build?
-scripts/02-deploy-db2.sh          # Db2 CE + SFGDB (about 10 minutes)
-scripts/03-sfg-prereqs.sh         # sfg namespace, pull secret, secrets, RBAC
-scripts/04-install-sfg.sh         # helm install; blocks 20-30 min on the DB setup job
-scripts/status.sh                 # pods, jobs, routes, NodePorts
+**2. Get the chart and check the images.** Downloads the IBM chart and confirms every image it pins can run on s390x, before anything is deployed.
 
-# Demo: set SFG_API_USER (admin), SFG_API_PASSWORD (admin's current password) and
-# DEMO_PARTNER_PASSWORD in .env; see step 06
-scripts/06-configure-demo.sh      # community, partners, routing; sample ACH file in build/
-scripts/06-configure-demo.sh --check ACH_LAKESHORE_<date>_001.txt   # after the upload: delivered?
-scripts/07-configure-sftp.sh --test   # SFTP adapter on the AC node; sends a file over SFTP end to end
+```bash
+scripts/00-get-chart.sh           # downloads and unpacks chart ibm-sfg-prod 3.2.5 into ./ibm-sfg-prod (git-ignored)
+scripts/01-check-images.sh        # checks each image digest the chart pins has an s390x build (needs skopeo, jq, yq);
+                                  # an image reported as CHECK needs its digest blanked in sfg/override.yaml (step 01)
+```
+
+**3. Deploy the database.** Db2 Community Edition runs in its own `db2` namespace, and SFG connects to it over JDBC.
+
+```bash
+scripts/02-deploy-db2.sh          # Db2 CE StatefulSet with a 50 Gi volume, then creates the SFGDB database
+                                  # (32 KB pages, UTF-8, larger transaction logs); about 10 minutes, safe to re-run
+```
+
+**4. Install SFG.**
+
+```bash
+scripts/03-sfg-prereqs.sh         # sfg namespace, the ibm-entitlement-key pull secret, the system passphrase
+                                  # and DB secrets (from .env, never written to files), and the chart's RBAC
+scripts/04-install-sfg.sh         # renders build/override.yaml for your cluster's apps domain, validates it,
+                                  # then helm install. Blocks 20-30 minutes while the DB setup job loads
+                                  # the schema and factory data into SFGDB. First install only.
+scripts/status.sh                 # run anytime, e.g. in a second terminal during 04: Helm release, jobs,
+                                  # pods, route hosts (the UI URLs) and adapter NodePorts
+```
+
+When 04 finishes, log in to the B2Bi dashboard as `admin` / `password`, which forces a password change (see [Log in and smoke test](#log-in-and-smoke-test)).
+
+**5. Optional: set up the demo.** A fictional bank, Lakeshore Savings Bank, sends its daily ACH payment file through File Gateway to Granite Clearing House. Add three values to `.env` first: `SFG_API_USER=admin`, `SFG_API_PASSWORD` (admin's password after the forced change) and `DEMO_PARTNER_PASSWORD` (6+ characters, used by both demo partners).
+
+```bash
+scripts/06-configure-demo.sh      # creates the community, the two partners (with myFileGateway logins), a routing
+                                  # channel template and the routing channel between them, all through the
+                                  # REST API; writes a sample ACH file to build/ and prints how to upload it
+# upload that file by hand in myFileGateway as lakeshorebank (step 06 says why it can't be scripted), then:
+scripts/06-configure-demo.sh --check ACH_LAKESHORE_<date>_001.txt
+                                  # did the file route, and did it reach graniteclearing's mailbox?
+
+scripts/07-configure-sftp.sh      # adds an SFTP server on the AC pod (NodePort 30201): uploads a host key,
+                                  # creates the adapter, checks its fingerprint and writes build/sftp/known_hosts;
+                                  # prints ready-to-paste sftp commands for both partners
+scripts/07-configure-sftp.sh --test
+                                  # same, then runs the whole transfer with no browser: sends a file over SFTP
+                                  # as the bank, waits for delivery, downloads it as the clearing house, compares
 ```
 
 Later configuration changes: edit `sfg/override.yaml`, then `scripts/05-upgrade-sfg.sh` (runs `helm upgrade` with `dataSetup.enabled=false`).
